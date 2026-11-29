@@ -78,7 +78,7 @@ function engine(files: Record<string, string>, options: Options = {}) {
       read: async (path: string) => {
         reads.push(path);
         if (path === options.failRead) throw new Error(`EACCES: permission denied, open '${path}'`);
-        if (path === options.missingRead) throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+        if (path === options.missingRead) throw new Error(`tool-visibility-controller: $.fs.read(${path}) failed: ENOENT`);
         const text = files[path];
         if (text === undefined) throw new Error(`ENOENT: ${path}`);
         return text;

@@ -8,6 +8,7 @@ describe('failure diagnostics', () => {
     { message: 'ENOENT: serialized missing file' },
     { code: undefined, message: 'ENOENT: missing file without an errno code' },
     'ENOENT: missing file',
+    new Error('tool-visibility-controller: $.fs.read(/p/.claude/agents/foo.md) failed: ENOENT'),
   ])('recognizes a missing definition: %s', (error) => {
     expect(missingDefinition(error)).toBe(true);
   });
@@ -18,6 +19,7 @@ describe('failure diagnostics', () => {
     new Error('read failed'),
     new Error('ENOENTISH is not an errno'),
     { code: 'EIO' },
+    new Error('tool-visibility-controller: $.fs.read(/p/.claude/agents/foo.md) failed: EACCES'),
     null,
     undefined,
   ])('does not skip another failure as missing: %s', (error) => {

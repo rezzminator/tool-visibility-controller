@@ -7,10 +7,10 @@ export function message(error: unknown): string {
     ? error.message : String(error);
 }
 
-/** The worker may preserve an errno code or serialize it into the message. */
+/** The worker may preserve an errno code or serialize it into the message; the engine wraps `$.fs.read` failures as `...failed: ENOENT`, so the token is matched after the start, a space or a colon (not inside a path like `/defs/ENOENT.md`). */
 export function missingDefinition(error: unknown): boolean {
   if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') return error.code === 'ENOENT';
-  return /^ENOENT\b/.test(message(error));
+  return /(?:^|[\s:])ENOENT\b/.test(message(error)); // shortcut: a path with ` ENOENT` after a space still reads as errno; no engine path does
 }
 
 export function unresolvedLoopText(agentId: string, action: string): string {
