@@ -4,6 +4,10 @@ Every release of tool-visibility-controller. Versions follow [semantic versionin
 
 ## [Unreleased]
 
+### Fixed
+
+- **A dangling agent, command or skill definition is reported once as missing.** The engine reports a failed read as `tool-visibility-controller: $.fs.read(<path>) failed: ENOENT`, without an errno code, and the check only recognized a message starting with `ENOENT`; every read of a dangling definition then logged an `agent-def-unreadable` error instead of one `agent-def-missing` line. A read failing for another reason is still `agent-def-unreadable`.
+
 ## [0.5.0] — 2026-11-14
 
 ### Added
