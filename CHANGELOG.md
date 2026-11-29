@@ -2,11 +2,12 @@
 
 Every release of tool-visibility-controller. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `tool-visibility-controller--v<version>`, with a GitHub release carrying the section below.
 
-## [Unreleased]
+## [0.5.1] — 2026-11-29
 
 ### Fixed
 
 - **A dangling agent, command or skill definition is reported once as missing.** The engine reports a failed read as `tool-visibility-controller: $.fs.read(<path>) failed: ENOENT`, without an errno code, and the check only recognized a message starting with `ENOENT`; every read of a dangling definition then logged an `agent-def-unreadable` error instead of one `agent-def-missing` line. A read failing for another reason is still `agent-def-unreadable`.
+- **`claude plugin validate --strict` passes on the plugin.** Its relative imports carried a `.ts` suffix, which the strict check type-checks without the repo's tsconfig and reported as TS5097 on every one; they are now extensionless, as in the other function-hook plugins.
 
 ## [0.5.0] — 2026-11-14
 
