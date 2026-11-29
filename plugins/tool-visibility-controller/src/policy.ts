@@ -1,7 +1,7 @@
 // Who may see and invoke what, pure: name matching, the rules from definitions
 // and scope files, the verdict with the rule that gave it, and the refusal text.
 
-import { SETS, VISIBLE_TO, type Filter, type SetName, type Visibility } from './visibility.ts';
+import { SETS, VISIBLE_TO, type Filter, type SetName, type Visibility } from './visibility';
 
 /** The loop name of the main chat, in rules and as a caller. */
 export const MAIN = 'main';
