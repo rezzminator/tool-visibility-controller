@@ -1,10 +1,10 @@
 import type { EngineInterface, On, Register } from 'claude-code';
-import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type PluginLogLevel } from '../src/plugin-log.ts';
-import { BURST_WINDOW_MS, ScreenBurst } from '../src/screen-burst.ts';
-import { AgentTypes } from '../src/agent-types.ts';
-import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, skillUnnamedText, unresolvedLoopText } from '../src/failures.ts';
-import { SpawnCalls } from '../src/spawns.ts';
-import { filterDeferredTools, filterEntries, filterMcpInstructions } from '../src/listings.ts';
+import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type PluginLogLevel } from '../src/plugin-log';
+import { BURST_WINDOW_MS, ScreenBurst } from '../src/screen-burst';
+import { AgentTypes } from '../src/agent-types';
+import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, skillUnnamedText, unresolvedLoopText } from '../src/failures';
+import { SpawnCalls } from '../src/spawns';
+import { filterDeferredTools, filterEntries, filterMcpInstructions } from '../src/listings';
 import {
   ancestorDirs,
   buildPolicy,
@@ -21,10 +21,10 @@ import {
   type Owned,
   type Policy,
   type ScopeFile,
-} from '../src/policy.ts';
-import { directoryLocation, enabledPlugins, installedRoot, listedRoot, type PluginRef } from '../src/plugin-roots.ts';
-import { readSignal, RELOAD_ANSWERS, RELOAD_POLL_MS, RELOAD_TOOL, reloadScope, reloadSignalPath, ReloadWatch, signalText } from '../src/reload.ts';
-import { readDefinition, SETS, type SetName } from '../src/visibility.ts';
+} from '../src/policy';
+import { directoryLocation, enabledPlugins, installedRoot, listedRoot, type PluginRef } from '../src/plugin-roots';
+import { readSignal, RELOAD_ANSWERS, RELOAD_POLL_MS, RELOAD_TOOL, reloadScope, reloadSignalPath, ReloadWatch, signalText } from '../src/reload';
+import { readDefinition, SETS, type SetName } from '../src/visibility';
 
 // Thin adapter: every decision lives in src/. A failure is logged with its
 // context, and the listing, the call or the spawn goes on as it was.
