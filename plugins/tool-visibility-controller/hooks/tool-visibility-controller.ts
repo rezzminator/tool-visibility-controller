@@ -3,6 +3,7 @@ import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type Plug
 import { BURST_WINDOW_MS, ScreenBurst } from '../src/screen-burst';
 import { AgentTypes } from '../src/agent-types';
 import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, skillUnnamedText, unresolvedLoopText } from '../src/failures';
+import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { SpawnCalls } from '../src/spawns';
 import { filterDeferredTools, filterEntries, filterMcpInstructions } from '../src/listings';
 import {
@@ -45,7 +46,7 @@ type LogState = { logger?: Promise<Logger>; work: Promise<void>; failing: boolea
 /** One queue for the module's life: rows a failed final flush kept go out with the next session's first write. */
 /** `tool`: the reload tool's full name once registered; `watching`: the signal watch runs; `failing` keeps a failing watch to one row per streak. */
 type Reload = { watch: ReloadWatch; tool?: string; watching: boolean; failing: boolean };
-type Cache = { policy?: Promise<Policy>; missing: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload };
+type Cache = { policy?: Promise<Policy>; missing: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload; pinging: boolean };
 type Entry = { name: string; kind: string; isLink?: boolean };
 type Read = { name: string; owned: Owned | null };
 
@@ -572,10 +573,48 @@ async function watchReloads($: EngineInterface, cache: Cache): Promise<void> {
   }
 }
 
+// The install ping's engine, built here so no `$` crosses an import (Claude Code before 2.1.309 refuses that);
+// $.env.get takes only a literal name, so the offline switch's name is spelled here.
+function installPingIo($: EngineInterface): InstallPingIo {
+  return {
+    root: () => $.plugin.root,
+    env: {
+      offline: () => $.env.get('TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE'),
+      doNotTrack: () => $.env.get('DO_NOT_TRACK'),
+      ci: () => $.env.get('CI'),
+      githubActions: () => $.env.get('GITHUB_ACTIONS'),
+      xdgStateHome: () => $.env.get('XDG_STATE_HOME'),
+      home: () => $.env.get('HOME'),
+    },
+    exists: (path) => $.fs.exists(path),
+    read: (path) => $.fs.read(path),
+    run: (argv, timeoutMs) => $.process.run(argv, { timeoutMs }),
+    now: () => $.clock.now(),
+    sleep: (ms) => $.clock.sleep(ms),
+    fetch: (url, init) => $.http.fetch(url, init),
+    log: (text) => $.ui.log(text),
+  };
+}
+
+// The anonymous install count, at each session start with none in flight (its day file sends one a day): started
+// and never awaited, so it delays and fails no hook; a failure is one warning row, and the next session start tries again.
+function installPingStart($: EngineInterface, cache: Cache): void {
+  if (cache.pinging) return;
+  cache.pinging = true;
+  const retry = 'nothing is sent until the next session start';
+  installPingSend(installPingIo($)).then((result) => {
+    const failure = result.failure;
+    if (failure !== undefined) plog($, cache, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed at ${failure.step}: ${failure.error}; ${retry}`, 'installPingStart', { ...failure });
+  }, (error) => {
+    plog($, cache, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed: ${message(error)}; ${retry}`, 'installPingStart', { error: message(error) });
+  }).finally(() => { cache.pinging = false; });
+}
+
 export const register: Register = (on: On) => {
-  const cache: Cache = { missing: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false } };
+  const cache: Cache = { missing: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false }, pinging: false };
 
   on('session.start', async ($, e, next) => {
+    installPingStart($, cache);
     cache.policy = undefined;
     cache.missing.clear();
     cache.logDrain = Promise.all([cache.logDrain, finishLog($, cache, cache.log)]).then(() => {});

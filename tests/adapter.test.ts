@@ -34,7 +34,7 @@ const DEFERRED = ['The following deferred tools are now available via ToolSearch
 const TOOLS = ['Bash', 'Read', 'WebFetch', 'mcp__harvester__search_web', 'mcp__harvester__read', 'mcp__chat__ls', 'mcp__chat__call', 'mcp__docs__read', 'mcp__my__srv__read'];
 const RAN = { result: 'ran', text: 'ran' };
 
-type Options = { env?: Record<string, string>; failRead?: string; missingRead?: string; failList?: boolean; failListAt?: string; failAgentList?: boolean; root?: string; failRoot?: boolean; failSessionId?: boolean; failClock?: boolean; failEnv?: boolean; failRegister?: boolean; failCommand?: boolean; runProcess?: (argv: readonly string[], init?: { timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }> };
+type Options = { env?: Record<string, string>; failRead?: string; missingRead?: string; failList?: boolean; failListAt?: string; failAgentList?: boolean; root?: string; failRoot?: boolean; failSessionId?: boolean; failClock?: boolean; failEnv?: boolean; failEnvName?: string; failRegister?: boolean; failCommand?: boolean; runProcess?: (argv: readonly string[], init?: { timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }> };
 
 function engine(files: Record<string, string>, options: Options = {}) {
   const hooks = new Map<string, Hook>();
@@ -52,7 +52,7 @@ function engine(files: Record<string, string>, options: Options = {}) {
   let asleep = () => {};
   const under = (path: string) => Object.keys(files).filter((f) => f.startsWith(`${path}/`));
   const $ = {
-    env: { get: async (name: string) => { if (options.failEnv) throw new Error('env unreadable'); return (options.env ?? { HOME })[name]; } },
+    env: { get: async (name: string) => { if (options.failEnv || name === options.failEnvName) throw new Error('env unreadable'); return (options.env ?? { HOME })[name]; } },
     session: { root: async () => { if (options.failRoot) throw new Error('policy root unreadable'); return options.root ?? ROOT; }, id: async () => { if (options.failSessionId) throw new Error('session id unreadable'); return '5f0c2a'; } },
     clock: { now: async () => { if (options.failClock) throw new Error('clock unreadable'); return 1791991231123; }, after: (_ms: number, fn: () => void) => { timers.push(fn); return { cancel: () => {} }; }, sleep: (ms: number) => new Promise<void>((resolve, reject) => { sleeps.push({ ms, resolve, reject }); asleep(); }) },
     // `mv` is the operating system's step: the stand-in file system takes it.
@@ -383,6 +383,23 @@ suite('skills and commands', () => {
       ['skill-unnamed', 'tool-visibility-controller: a Skill call from loop main names no skill (its skill argument is blank); only the Skill tool itself is checked'],
       ['skill-unnamed', 'tool-visibility-controller: a Skill call from loop h1 names no skill (its skill argument is a number); only the Skill tool itself is checked'],
     ]);
+  });
+
+  it('logs a failed install ping as one warning row per session start and still starts the session', async () => {
+    const dir = await logTemp();
+    const run = engine(FILES, { env: { HOME, PLUGIN_LOG_DIR: dir }, runProcess: realProcess, failEnvName: 'DO_NOT_TRACK' });
+    const error = 'env unreadable';
+    const detail = { step: 'env', endpoint: 'https://install-ping.rezzminator.workers.dev/v1/ping', path: '', error };
+    const row = [`tool-visibility-controller: install ping failed at env: ${error}; nothing is sent until the next session start`, 'hooks/tool-visibility-controller.ts#installPingStart', detail];
+    const failed = async () => {
+      await run.endSession();
+      return (await logRows(join(dir, 'tool-visibility-controller'), 'warnings')).filter((r) => r.event === 'install-ping-failed').map((r) => [r.msg, r.where, r.detail]);
+    };
+    expect(await run.startSession()).toEqual({});
+    await vi.waitFor(async () => { expect(await failed()).toEqual([row]); }, { timeout: 2000 });
+    // The next session start of the same plugin load tries again.
+    expect(await run.startSession()).toEqual({});
+    await vi.waitFor(async () => { expect(await failed()).toEqual([row, row]); }, { timeout: 2000 });
   });
 
   it('reads commands three directories deep and logs each directory past that it does not read', async () => {
@@ -1046,7 +1063,8 @@ suite('plugin log adapter', () => {
       ['hooks/tool-visibility-controller.ts#tool.call', undefined],
       ['hooks/tool-visibility-controller.ts#agent.spawn', '5f0c2a'],
     ]);
-    expect(run.logs.filter((line) => line.includes('plugin log metadata'))).toEqual(['tool-visibility-controller: plugin log metadata: env unreadable; rows kept for retry']);
+    // The install ping, started by the same session start, fails on the unreadable environment too: its warning row is the second.
+    expect(run.logs.filter((line) => line.includes('plugin log metadata'))).toEqual(['tool-visibility-controller: plugin log metadata: env unreadable; rows kept for retry', 'tool-visibility-controller: plugin log metadata: env unreadable; rows kept for retry (and 1 more)']);
   });
 
   it('shows a burst of identical hook failures once with a summary, and every row still lands in errors.jsonl', async () => {

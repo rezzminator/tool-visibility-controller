@@ -2,6 +2,12 @@
 
 Every release of tool-visibility-controller. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `tool-visibility-controller--v<version>`, with a GitHub release carrying the section below.
 
+## [0.6.0] — 2026-12-01
+
+### Added
+
+- **An anonymous install count, at most one ping a day.** At each session start the plugin sends, in the background and never holding the start, at most one ping per UTC day to `https://install-ping.rezzminator.workers.dev/v1/ping`, so the project can count real installs. It carries only a random id (a UUIDv4 kept in `${XDG_STATE_HOME:-$HOME/.local/state}/tool-visibility-controller/install-id`), the product name, the plugin's version, the OS and CPU architecture, and whether it is the first (`install`) or a later (`daily`) ping; no prompt, path, setting or session data. The start that creates the id says once on screen that the count is on. Set `TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) to turn it off: nothing is sent and no file is created. Nothing is sent under CI. A failed ping is an `install-ping-failed` warning in the log, retried at the next session start. The README's Install count section says what the counter stores.
+
 ## [0.5.1] — 2026-11-29
 
 ### Fixed
