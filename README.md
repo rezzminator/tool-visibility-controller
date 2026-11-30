@@ -71,6 +71,8 @@ claude plugin marketplace add rezzminator/tool-visibility-controller
 claude plugin install tool-visibility-controller@professor
 ```
 
+Optional: to send no anonymous install count, set `TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE=1` (or `DO_NOT_TRACK=1`) in the environment Claude Code starts with: your shell profile, or the `env` block of `~/.claude/settings.json`. See [Install count](#install-count).
+
 <details>
 <summary>One step, or from inside a session</summary>
 
@@ -200,7 +202,7 @@ Learn each sub-agent's type by its id, for an id the session's agent list does n
 
 ### session.start
 
-Clears the cached policy and missing-definition path suppression, so the next policy use reads definitions and scope files again and may log a missing path again. Registers the `reload_plugins` tool and starts the chat's reload watch, once: every 5 seconds it reads the signal file and, when the signal is newer than the chat's last plugin load or the chat asked for its own reload, runs `/reload-plugins` through `$.command.run`, which Claude Code queues until the chat is idle. A signal is answered once: a reload Claude Code refuses is logged and not retried until the next signal. A signal file that cannot be read as one is an error once per failing streak.
+Clears the cached policy and missing-definition path suppression, so the next policy use reads definitions and scope files again and may log a missing path again. Registers the `reload_plugins` tool and starts the chat's reload watch, once: every 5 seconds it reads the signal file and, when the signal is newer than the chat's last plugin load or the chat asked for its own reload, runs `/reload-plugins` through `$.command.run`, which Claude Code queues until the chat is idle. A signal is answered once: a reload Claude Code refuses is logged and not retried until the next signal. A signal file that cannot be read as one is an error once per failing streak. Each start also starts the [install count](#install-count) in the background, never waiting for it.
 
 ### command.run
 
@@ -224,6 +226,23 @@ Rows stay within 4096 UTF-8 bytes; oversized detail is marked as truncated and t
 
 The log writer is the plugin's own logging module (`src/plugin-log.ts`); it is plain source with no runtime dependency.
 
+## Install count
+
+At each session start, tool-visibility-controller sends at most one anonymous ping per UTC day, in the
+background, to `https://install-ping.rezzminator.workers.dev/v1/ping`, so the project can count real installs; the
+session start never waits for it. The ping carries exactly: a random id (a UUIDv4 generated once and kept in
+`${XDG_STATE_HOME:-$HOME/.local/state}/tool-visibility-controller/install-id`, never derived from the machine or you), the product
+`tool-visibility-controller`, the version from the plugin's manifest, the OS and CPU architecture (read with `uname -s -m`), an
+empty plugin list, and the event: `install` until a ping is stored, `daily` after that. The day of the last stored
+ping is kept beside the id in `install-ping-day`; both files are private (0600, in a 0700 directory). The counter
+stores one row per day and id, with the country Cloudflare places the request in (a two-letter code); it never stores your IP address, user name or request headers, and the ping carries
+no prompt, path, setting or session data. The start that creates the id says once on screen that the count is on.
+
+Set `TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) to turn it off: nothing
+is sent and no file is created. Nothing is sent under CI (`CI` set to anything but `0` or `false`, or
+`GITHUB_ACTIONS=true`) or from tool-visibility-controller's own tests. A failed ping is logged as an `install-ping-failed` warning
+and not retried until the next session start.
+
 ## ⚠️ Limits
 
 - Requires function hooks (`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`); tested live on Claude Code 2.1.295, which CI validates against.
@@ -241,7 +260,7 @@ The log writer is the plugin's own logging module (`src/plugin-log.ts`); it is p
 
 ## ❓ FAQ
 
-**Does it cost anything?** On the first policy use after `session.start` or `/reload-plugins`, one directory listing per definitions directory and one read per definition and scope file; subsequent uses reuse the cached policy. A failed load is retried on the next use. Per listing or call, one lookup in the session's agent list for a sub-agent's type, skipped when no rule speaks about that set. Each chat also reads the reload signal file, a few dozen bytes, every 5 seconds. It makes no model call and no network request. Each nonempty plugin log flush runs one shell process per batch of at most 64 rows and appends to the level files described above.
+**Does it cost anything?** On the first policy use after `session.start` or `/reload-plugins`, one directory listing per definitions directory and one read per definition and scope file; subsequent uses reuse the cached policy. A failed load is retried on the next use. Per listing or call, one lookup in the session's agent list for a sub-agent's type, skipped when no rule speaks about that set. Each chat also reads the reload signal file, a few dozen bytes, every 5 seconds. It makes no model call. One small network request a day at most, the [install count](#install-count). Each nonempty plugin log flush runs one shell process per batch of at most 64 rows and appends to the level files described above.
 
 **Why not `permissions.deny`?** It blocks a tool in every loop, the parent's included, and leaves the listing as it was. This plugin hides and refuses per caller.
 
