@@ -63,6 +63,8 @@ export type ReloadCause = 'signal' | 'self';
 export class ReloadWatch {
   private since: number;
   private self = false;
+  /** What the last `take` answered, so a reload that could not run is given back. */
+  private taken: { since: number; self: boolean; after: number } | undefined;
 
   /** `loadedAt`: when this chat loaded the plugin, so a signal sent before it opened is never due. */
   constructor(loadedAt: number) {
@@ -81,10 +83,22 @@ export class ReloadWatch {
 
   /** Why to reload now, given the signal file's moment (undefined: no signal); undefined when nothing is due. An answer takes the ask. */
   take(signalAt: number | undefined): ReloadCause | undefined {
+    const before = { since: this.since, self: this.self };
     const signalled = signalAt !== undefined && signalAt > this.since;
     if (signalled) this.since = signalAt;
     const cause = signalled ? 'signal' : this.self ? 'self' : undefined;
     this.self = false;
+    this.taken = cause === undefined ? undefined : { ...before, after: this.since };
     return cause;
+  }
+
+  /** The reload just taken could not run (Claude Code refused it in a stopped session): the next look takes it again,
+   * unless a reload was counted meanwhile. */
+  giveBack(): void {
+    const taken = this.taken;
+    this.taken = undefined;
+    if (taken === undefined) return;
+    if (this.since === taken.after) this.since = taken.since;
+    this.self ||= taken.self;
   }
 }

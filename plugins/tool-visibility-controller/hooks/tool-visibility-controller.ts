@@ -1,8 +1,8 @@
-import type { EngineInterface, On, Register } from 'claude-code';
-import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type PluginLogLevel } from '../src/plugin-log';
+import type { EngineInterface, HookFailure, On, Register } from 'claude-code';
+import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { BURST_WINDOW_MS, ScreenBurst } from '../src/screen-burst';
 import { AgentTypes } from '../src/agent-types';
-import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, skillUnnamedText, unresolvedLoopText } from '../src/failures';
+import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, registrationRefused, runawayCulprit, runawayText, sessionStopped, skillUnnamedText, unresolvedLoopText } from '../src/failures';
 import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { SpawnCalls } from '../src/spawns';
 import { filterDeferredTools, filterEntries, filterMcpInstructions } from '../src/listings';
@@ -45,8 +45,11 @@ type Pending = { level: PluginLogLevel; event: string; msg: string; hook: string
 type LogState = { logger?: Promise<Logger>; work: Promise<void>; failing: boolean; clockFailing: boolean; pending: Pending[]; lost: number };
 /** One queue for the module's life: rows a failed final flush kept go out with the next session's first write. */
 /** `tool`: the reload tool's full name once registered; `watching`: the signal watch runs; `failing` keeps a failing watch to one row per streak. */
-type Reload = { watch: ReloadWatch; tool?: string; watching: boolean; failing: boolean };
-type Cache = { policy?: Promise<Policy>; missing: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload; pinging: boolean };
+/** `refusedSaid`: a host mode that takes no tools was said once, for the module's life. `failing` names the streak's kind:
+ * a stopped session's refusal does not hide a real failure after it. */
+type Reload = { watch: ReloadWatch; tool?: string; watching: boolean; failing: false | 'stopped' | 'failed'; refusedSaid: boolean };
+/** `runaways`: the plugins whose runaway ended the hooks worker, said once per session. */
+type Cache = { policy?: Promise<Policy>; missing: Set<string>; runaways: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload; pinging: boolean };
 type Entry = { name: string; kind: string; isLink?: boolean };
 type Read = { name: string; owned: Owned | null };
 
@@ -124,9 +127,21 @@ async function drainLog($: EngineInterface, cache: Cache, state: LogState, final
   for (const item of state.pending.splice(0)) {
     queue.add(levelRow({ plugin: PLUGIN, level: item.level, event: item.event, msg: item.msg, where: `hooks/tool-visibility-controller.ts#${item.hook}`, session: item.carried ? undefined : logger.session, detail: item.detail }, item.carried ? item.at : clock ?? item.at));
   }
-  const result = await queue.flush((argv) => $.process.run(argv, { timeoutMs: 5000 }));
+  const result = await queue.flush(pluginLogIo($));
   if (result.screen !== undefined) showOnScreen($, cache, result.screen);
   state.failing = false;
+}
+
+// The plugin log's host doors; the queue runs the writer from `/` (pluginLogCwd), so a removed session directory never fails the spawn.
+function pluginLogIo($: EngineInterface): PluginLogIo {
+  return {
+    run: async (argv, cwd) => {
+      try { return await $.process.run(argv, cwd === undefined ? { timeoutMs: 5000 } : { cwd, timeoutMs: 5000 }); }
+      catch (error) { throw new Error(`$.process.run failed: ${message(error)}`); }
+    },
+    read: (path) => $.fs.read(path),
+    stat: (path) => $.fs.stat(path),
+  };
 }
 
 // A final step keeps what it could not write for the next one: a replaced state hands it to the live state.
@@ -181,8 +196,8 @@ async function entriesOf($: EngineInterface, cache: Cache, dir: string): Promise
   }
 }
 
-// A missing definition is skipped; it must not mask a farther valid one.
-// Other unreadable files still stand for their name with no rule, as before.
+// A missing definition (removed between its listing and its read, as a deleted worktree's) is skipped with one debug
+// row per path; it must not mask a farther valid one. Other unreadable files still stand for their name with no rule.
 // `namespace` (`plugin:`) prefixes the name of a plugin's definition, as Claude Code names it.
 async function readOwned($: EngineInterface, cache: Cache, path: string, set: 'agents' | 'skills', fallback: string, byPath: boolean, namespace = ''): Promise<Read | null> {
   let text: string;
@@ -192,11 +207,11 @@ async function readOwned($: EngineInterface, cache: Cache, path: string, set: 'a
     if (missingDefinition(error)) {
       if (!cache.missing.has(path)) {
         cache.missing.add(path);
-        plog($, cache, 'error', 'agent-def-missing', `tool-visibility-controller: reading ${path} failed: ${message(error)}; definition is skipped; other definitions are still read`, 'readOwned', { error: message(error), path });
+        plog($, cache, 'debug', 'agent-def-missing', `tool-visibility-controller: ${path} is gone since it was listed (${message(error)}); definition is skipped; other definitions are still read`, 'readOwned', { error: message(error), path });
       }
       return null;
     }
-    plog($, cache, 'error', 'agent-def-unreadable', `tool-visibility-controller: reading ${path} failed: ${message(error)}; ${fallback} has no visibility rule`, 'readOwned', { error: message(error), path });
+    plog($, cache, 'error', 'agent-def-unreadable', `tool-visibility-controller: reading ${path} failed: ${message(error)}; ${fallback} has no visibility rule; fix: make the file readable, or remove it`, 'readOwned', { error: message(error), path });
     return { name: `${namespace}${fallback}`, owned: null };
   }
   const definition = readDefinition(text, fallback);
@@ -494,6 +509,11 @@ async function registerReloadTool($: EngineInterface, cache: Cache): Promise<voi
   try {
     cache.reload.tool = (await $.tool.register(RELOAD_TOOL)).tool;
   } catch (error) {
+    if (registrationRefused(error)) {
+      if (!cache.reload.refusedSaid) plog($, cache, 'debug', 'reload-tool-unregistered', `tool-visibility-controller: the ${RELOAD_TOOL.name} tool is not registered: ${message(error)}; this host mode takes no tools`, 'registerReloadTool', { error: message(error) });
+      cache.reload.refusedSaid = true;
+      return;
+    }
     plog($, cache, 'error', 'reload-tool-unregistered', `tool-visibility-controller: registering the ${RELOAD_TOOL.name} tool failed: ${message(error)}; this chat cannot ask for a reload, and still answers a signal`, 'registerReloadTool', { error: message(error) });
   }
 }
@@ -539,14 +559,21 @@ async function answerReload($: EngineInterface, cache: Cache, input: unknown): P
 
 // One look at the signal file. Claude Code queues the command and runs it once the chat is idle, so a working
 // turn is never interrupted; the wait for it is this watch's own. A due signal is taken before the command
-// runs: one that fails is reported, never retried every period.
+// runs: one that fails is reported, never retried every period; one a stopped session refuses stays due, so it runs
+// once the chat has input again.
 async function reloadTick($: EngineInterface, cache: Cache): Promise<void> {
   const path = await reloadSignalFile($);
   const signal = path !== undefined && (await $.fs.exists(path)) ? readSignal(await $.fs.read(path)) : undefined;
   const at = signal !== undefined && 'at' in signal ? signal.at : undefined;
   const cause = cache.reload.watch.take(at);
   if (cause !== undefined) {
-    const { text } = await $.command.run({ command: 'reload-plugins' });
+    let text: string | undefined;
+    try {
+      ({ text } = await $.command.run({ command: 'reload-plugins' }));
+    } catch (error) {
+      if (sessionStopped(error)) cache.reload.watch.giveBack();
+      throw error;
+    }
     plog($, cache, 'info', 'plugins-reloaded', `tool-visibility-controller: reloaded this chat's plugins on ${cause === 'signal' ? 'the reload signal' : 'its own ask'}: ${text ?? 'no output'}`, 'reloadTick', cause === 'signal' ? { cause, signal } : { cause });
   }
   if (signal !== undefined && 'problem' in signal) throw new Error(`${path} is not a reload signal: ${signal.problem}`);
@@ -567,10 +594,24 @@ async function watchReloads($: EngineInterface, cache: Cache): Promise<void> {
       await reloadTick($, cache);
       cache.reload.failing = false;
     } catch (error) {
-      if (!cache.reload.failing) plog($, cache, 'error', 'reload-failed', `tool-visibility-controller: the reload watch failed: ${message(error)}; this chat keeps the plugins it has loaded`, 'watchReloads', { error: message(error) });
-      cache.reload.failing = true;
+      const failing = sessionStopped(error) ? 'stopped' : 'failed';
+      if (cache.reload.failing !== failing) plog($, cache, failing === 'stopped' ? 'debug' : 'error', 'reload-failed', `tool-visibility-controller: the reload watch failed: ${message(error)}; this chat keeps the plugins it has loaded`, 'watchReloads', { error: message(error) });
+      cache.reload.failing = failing;
     }
   }
+}
+
+// A failed hook's row: another plugin's runaway that ended the shared worker is that plugin's fault, a warning once
+// per culprit and session; anything else is this hook's own failure, an error.
+function hookFailed($: EngineInterface, cache: Cache, hook: string, failure: HookFailure, context: string): void {
+  const culprit = runawayCulprit(failure);
+  if (culprit !== undefined && culprit.plugin !== PLUGIN) {
+    if (cache.runaways.has(culprit.plugin)) return;
+    cache.runaways.add(culprit.plugin);
+    plog($, cache, 'warning', 'hook-worker-runaway', runawayText(hook, culprit, context), hook, { kind: failure.kind, error: failure.message, culprit: culprit.plugin });
+    return;
+  }
+  plog($, cache, 'error', 'hook-threw', hookFailureText(hook, failure, context), hook, { kind: failure.kind, error: failure.message });
 }
 
 // The install ping's engine, built here so no `$` crosses an import (Claude Code before 2.1.309 refuses that);
@@ -611,12 +652,13 @@ function installPingStart($: EngineInterface, cache: Cache): void {
 }
 
 export const register: Register = (on: On) => {
-  const cache: Cache = { missing: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false }, pinging: false };
+  const cache: Cache = { missing: new Set(), runaways: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false, refusedSaid: false }, pinging: false };
 
   on('session.start', async ($, e, next) => {
     installPingStart($, cache);
     cache.policy = undefined;
     cache.missing.clear();
+    cache.runaways.clear();
     cache.logDrain = Promise.all([cache.logDrain, finishLog($, cache, cache.log)]).then(() => {});
     cache.log = newLog();
     await registerReloadTool($, cache);
@@ -651,7 +693,7 @@ export const register: Register = (on: On) => {
     cache.types.learn(e.agent_id, e.agent_type);
     return next(e);
   }).catch(($, e, next) => {
-    plog($, cache, 'error', 'hook-threw', hookFailureText('classic.SubagentStart', next.error, `agent ${e.agent_id}, type ${e.agent_type}`), 'classic.SubagentStart', { kind: next.error.kind, error: next.error.message });
+    hookFailed($, cache, 'classic.SubagentStart', next.error, `agent ${e.agent_id}, type ${e.agent_type}`);
     return next(e);
   });
 
@@ -659,7 +701,7 @@ export const register: Register = (on: On) => {
     cache.types.learn(e.agent_id, e.agent_type);
     return next(e);
   }).catch(($, e, next) => {
-    plog($, cache, 'error', 'hook-threw', hookFailureText('classic.SubagentStop', next.error, `agent ${e.agent_id}, type ${e.agent_type}`), 'classic.SubagentStop', { kind: next.error.kind, error: next.error.message });
+    hookFailed($, cache, 'classic.SubagentStop', next.error, `agent ${e.agent_id}, type ${e.agent_type}`);
     return next(e);
   });
 
@@ -669,7 +711,7 @@ export const register: Register = (on: On) => {
     const text = await rewritten($, cache, e.type, result.text, e.agentId);
     return text === result.text ? result : { ...result, text };
   }).catch(($, e, next) => {
-    plog($, cache, 'error', 'hook-threw', hookFailureText('prompt.attachment', next.error, `listing ${e.type}, loop ${e.agentId ?? MAIN}`), 'prompt.attachment', { kind: next.error.kind, error: next.error.message });
+    hookFailed($, cache, 'prompt.attachment', next.error, `listing ${e.type}, loop ${e.agentId ?? MAIN}`);
     return next(e);
   });
 
@@ -681,7 +723,7 @@ export const register: Register = (on: On) => {
     if (deny !== undefined) plog($, cache, 'info', 'denied', deny, 'agent.spawn');
     return deny === undefined ? next(e) : { deny };
   }).catch(($, e, next) => {
-    plog($, cache, 'error', 'hook-threw', hookFailureText('agent.spawn', next.error, `agent ${e.subagentType}, loop ${e.parentAgentId ?? MAIN}`), 'agent.spawn', { kind: next.error.kind, error: next.error.message });
+    hookFailed($, cache, 'agent.spawn', next.error, `agent ${e.subagentType}, loop ${e.parentAgentId ?? MAIN}`);
     return next(e);
   });
 
@@ -696,7 +738,7 @@ export const register: Register = (on: On) => {
     if (deny !== undefined) return { deny };
     return e.tool === cache.reload.tool ? answerReload($, cache, (e as { scope?: unknown }).scope) : next(e);
   }).catch(($, e, next) => {
-    plog($, cache, 'error', 'hook-threw', hookFailureText('tool.call', next.error, `tool ${e.tool}, loop ${e.agentId ?? MAIN}`), 'tool.call', { kind: next.error.kind, error: next.error.message });
+    hookFailed($, cache, 'tool.call', next.error, `tool ${e.tool}, loop ${e.agentId ?? MAIN}`);
     return next(e);
   });
 };
