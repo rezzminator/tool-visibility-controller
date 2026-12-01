@@ -34,7 +34,7 @@ const DEFERRED = ['The following deferred tools are now available via ToolSearch
 const TOOLS = ['Bash', 'Read', 'WebFetch', 'mcp__harvester__search_web', 'mcp__harvester__read', 'mcp__chat__ls', 'mcp__chat__call', 'mcp__docs__read', 'mcp__my__srv__read'];
 const RAN = { result: 'ran', text: 'ran' };
 
-type Options = { env?: Record<string, string>; failRead?: string; missingRead?: string; failList?: boolean; failListAt?: string; failAgentList?: boolean; root?: string; failRoot?: boolean; failSessionId?: boolean; failClock?: boolean; failEnv?: boolean; failEnvName?: string; failRegister?: boolean; failCommand?: boolean; runProcess?: (argv: readonly string[], init?: { timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }> };
+type Options = { env?: Record<string, string>; failRead?: string; missingRead?: string; failList?: boolean; failListAt?: string; failAgentList?: boolean; root?: string; failRoot?: boolean; failSessionId?: boolean; failClock?: boolean; failEnv?: boolean; failEnvName?: string; failRegister?: boolean | string; failCommand?: boolean | string; runProcess?: (argv: readonly string[], init?: { timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }> };
 
 function engine(files: Record<string, string>, options: Options = {}) {
   const hooks = new Map<string, Hook>();
@@ -87,9 +87,9 @@ function engine(files: Record<string, string>, options: Options = {}) {
     agent: { list: async () => { if (options.failAgentList) throw new Error('agent list unavailable'); return agents; } },
     tool: {
       list: async () => TOOLS.map((name) => ({ name, description: '' })),
-      register: async (spec: { name: string }) => { if (options.failRegister) throw new Error('session not bound'); registered.push(spec); return { tool: `mcp__tool-visibility-controller__${spec.name}` }; },
+      register: async (spec: { name: string }) => { if (options.failRegister) throw new Error(typeof options.failRegister === 'string' ? options.failRegister : 'session not bound'); registered.push(spec); return { tool: `mcp__tool-visibility-controller__${spec.name}` }; },
     },
-    command: { run: async (input: unknown) => { commands.push(input); if (options.failCommand) throw new Error('command.run: unknown command'); return { text: 'Reloaded: 3 plugins' }; } },
+    command: { run: async (input: unknown) => { commands.push(input); if (options.failCommand) throw new Error(typeof options.failCommand === 'string' ? options.failCommand : 'command.run: unknown command'); return { text: 'Reloaded: 3 plugins' }; } },
     ui: { log: (line: string, opts?: { to?: string }) => (opts?.to === 'debug' ? debugs : logs).push(line) },
   };
   (register as Hook)((name: string, matcherOrHook: Record<string, string> | Hook, fn?: Hook) => {
@@ -314,25 +314,23 @@ suite('policy reload', () => {
   });
 
   it.each([false, true])('re-arms missing-definition diagnostics after reload (failed: %s) and reads restored definitions', async (failed) => {
-    const opts: Options = { missingRead: path };
+    const dir = await logTemp();
+    const opts: Options = { missingRead: path, env: { HOME, PLUGIN_LOG_DIR: dir }, runProcess: realProcess };
     const run = engine({ [path]: restricted }, opts);
     run.sub('par1', 'scope-parent');
     expect(await run.spawn('scope-child', 'par1')).toEqual({ model: 'm', agentId: 'new' });
-    expect(run.logs.filter((line) => line.includes(path))).toHaveLength(1);
     const reload = run.command('reload-plugins', async () => { if (failed) throw new Error('reload failed'); return {}; });
     if (failed) await expect(reload).rejects.toThrow('reload failed');
     else await reload;
     expect(await run.spawn('scope-child', 'par1')).toEqual({ model: 'm', agentId: 'new' });
-    run.fireTimers();
-    expect(run.logs.filter((line) => line.includes(path))).toEqual([
-      expect.stringMatching(/ENOENT.*definition is skipped/),
-      expect.stringMatching(/ENOENT.*definition is skipped.*\(and 1 more\)/),
-    ]);
     opts.missingRead = undefined;
     await run.command('reload-plugins');
     expect(await run.attach('agent_listing_delta', AGENTS, 'par1')).toEqual({ text: WITHOUT_CHILD });
     expect((await run.spawn('scope-child', 'par1')).deny).toContain('admits only main');
     expect(run.reads()).toEqual([path, path, path]);
+    await run.endSession();
+    expect((await logRows(join(dir, 'tool-visibility-controller'), 'debug')).filter((row) => row.event === 'agent-def-missing').map((row) => row.detail.path)).toEqual([path, path]);
+    expect(run.logs.filter((line) => line.includes(path))).toEqual([]);
   });
 
   it('preserves fail-open diagnostics when the refreshed policy cannot be loaded', async () => {
@@ -726,26 +724,27 @@ suite('discovery and failure', () => {
     expect((await run.spawn('kid')).deny).toContain('admits only boss');
     expect(await run.attach('agent_listing_delta', AGENTS)).toEqual({ text: WITHOUT_CHILD });
     expect((await run.spawn('scope-child')).deny).toContain('scope-parent');
-    expect(run.logs.filter((line) => line.includes(path))).toEqual([
-      expect.stringMatching(/ENOENT.*definition is skipped/),
-    ]);
+    expect(run.logs.filter((line) => line.includes(path))).toEqual([]);
   });
 
-  it('reports a missing path once even across duplicate tiers, and reads a restored definition in the next session', async () => {
+  it('records a missing path as one debug row even across duplicate tiers, off screen, and reads a restored definition in the next session', async () => {
+    const dir = await logTemp();
     const path = `${ROOT}/.claude/agents/kid.md`;
-    const opts: Options = { env: { HOME, CLAUDE_CONFIG_DIR: `${ROOT}/.claude` }, missingRead: path };
+    const opts: Options = { env: { HOME, CLAUDE_CONFIG_DIR: `${ROOT}/.claude`, PLUGIN_LOG_DIR: dir }, missingRead: path, runProcess: realProcess };
     const run = engine({ [path]: md('kid', 'visibility:\n  visible-to:\n    include: [boss]\n'), ...SCOPED }, opts);
     expect(await run.spawn('kid')).toEqual({ model: 'm', agentId: 'new' });
-    expect(run.logs.filter((line) => line.includes(path))).toHaveLength(1);
     opts.missingRead = undefined;
     await run.startSession();
     expect((await run.spawn('kid')).deny).toContain('admits only boss');
     opts.missingRead = path;
     await run.startSession();
     expect(await run.spawn('kid')).toEqual({ model: 'm', agentId: 'new' });
-    // The later session's identical line is retained by the existing burst coalescer.
     await run.endSession();
-    expect(run.logs.filter((line) => line.includes(path))).toHaveLength(2);
+    const gone = `tool-visibility-controller: ${path} is gone since it was listed (tool-visibility-controller: $.fs.read(${path}) failed: ENOENT); definition is skipped; other definitions are still read`;
+    const logs = join(dir, 'tool-visibility-controller');
+    expect((await logRows(logs, 'debug')).filter((row) => row.event === 'agent-def-missing').map((row) => [row.level, row.msg])).toEqual([['debug', gone], ['debug', gone]]);
+    expect(await logRows(logs, 'errors')).toEqual([]);
+    expect(run.logs).toEqual([]);
   });
 
   it.each([
@@ -760,7 +759,7 @@ suite('discovery and failure', () => {
     }, { missingRead: path });
     const result = near.startsWith('agents/') ? await run.spawn(name) : await run.tool('Skill', { skill: name });
     expect(result.deny).toContain('admits only boss');
-    expect(run.logs.filter((line) => line.includes(path))).toHaveLength(1);
+    expect(run.logs.filter((line) => line.includes(path))).toEqual([]);
   });
 
   it('shows an unresolved identity diagnostic naming the unchecked action and recovery, without restricting work', async () => {
@@ -921,6 +920,7 @@ suite('plugin log adapter', () => {
   it.each<{ event: string; files: Record<string, string>; options: Options; where: string; level: string }>([
     { event: 'agent-dir-unlisted', files: SCOPED, options: { failList: true }, where: 'entriesOf', level: 'errors' },
     { event: 'agent-def-unreadable', files: SCOPED, options: { failRead: `${ROOT}/.claude/agents/scope-child.md` }, where: 'readOwned', level: 'errors' },
+    { event: 'agent-def-missing', files: SCOPED, options: { missingRead: `${ROOT}/.claude/agents/scope-child.md` }, where: 'readOwned', level: 'debug' },
     { event: 'frontmatter-problem', files: { [`${ROOT}/.claude/agents/kid.md`]: md('kid', 'visibility:\n  tools:\n    include: Bash\n') }, options: {}, where: 'readOwned', level: 'errors' },
     { event: 'frontmatter-problem', files: { [`${ROOT}/.claude/skills/greet/SKILL.md`]: md('greet', 'visibility:\n  tools:\n    exclude: [Bash]\n') }, options: {}, where: 'readOwned', level: 'errors' },
     { event: 'scope-unreadable', files: { [SCOPE]: '{}' }, options: { failRead: SCOPE }, where: 'readScope', level: 'errors' },
@@ -970,23 +970,51 @@ suite('plugin log adapter', () => {
     expect(await logRows(join(dir, 'tool-visibility-controller'), 'errors')).toEqual([expect.objectContaining({ event: 'hook-threw', where: `hooks/tool-visibility-controller.ts#${event}`, detail: { kind: 'throw', error: 'forced hook failure' } })]);
   });
 
-  it('keeps work unchanged, names the directory once per failure streak and re-arms after success', async () => {
+  it('records another plugin\'s runaway that ended the hooks worker as one warning per culprit and session, off screen; its own runaway stays hook-threw', async () => {
+    const dir = await logTemp();
+    const run = engine({}, { env: { HOME: dir, PLUGIN_LOG_DIR: dir }, runProcess: realProcess });
+    const runaway = (plugin: string) => ({ kind: 'throw' as const, message: `${plugin} ignored its signal 3 times in a row: a runaway plugin in the hooks worker` });
+    let called = 0;
+    const next = async () => { called++; return RAN; };
+    await run.startSession();
+    expect(await run.caught('tool.call', { tool: 'Bash' }, next, runaway('cache-live-control'))).toEqual(RAN);
+    expect(await run.caught('prompt.attachment', { type: 'skill_listing' }, next, runaway('cache-live-control'))).toEqual(RAN);
+    expect(await run.caught('agent.spawn', { subagentType: 'kid' }, next, runaway('tool-visibility-controller'))).toEqual(RAN);
+    await run.startSession();
+    expect(await run.caught('tool.call', { tool: 'Read' }, next, runaway('cache-live-control'))).toEqual(RAN);
+    await run.endSession();
+    expect(called).toBe(4);
+    const logs = join(dir, 'tool-visibility-controller');
+    const said = (tool: string) => `tool-visibility-controller: tool.call did not finish: Claude Code ended the shared hooks worker because cache-live-control ignored its abort signal 3 times in a row (tool ${tool}, loop main); proceeding unchecked; fix: update cache-live-control, or disable it with /plugin until it is fixed`;
+    expect((await logRows(logs, 'warnings')).map((row) => [row.event, row.where, row.msg, row.detail])).toEqual([
+      ['hook-worker-runaway', 'hooks/tool-visibility-controller.ts#tool.call', said('Bash'), { kind: 'throw', error: runaway('cache-live-control').message, culprit: 'cache-live-control' }],
+      ['hook-worker-runaway', 'hooks/tool-visibility-controller.ts#tool.call', said('Read'), { kind: 'throw', error: runaway('cache-live-control').message, culprit: 'cache-live-control' }],
+    ]);
+    expect((await logRows(logs, 'errors')).map((row) => [row.event, row.where])).toEqual([['hook-threw', 'hooks/tool-visibility-controller.ts#agent.spawn']]);
+    expect(run.logs).toEqual([`tool-visibility-controller: agent.spawn failed; proceeding unchecked (agent kid, loop main; throw: ${runaway('tool-visibility-controller').message})`]);
+  });
+
+  it('keeps work unchanged, names the directory once at the third failing write in a row and re-arms after success', async () => {
     const dir = await logTemp();
     let failed = true;
     const run = engine({ [SCOPE]: '{' }, { env: { HOME: dir, PLUGIN_LOG_DIR: dir }, runProcess: async (argv, init) => { if (failed) throw new Error('cannot start'); return realProcess(argv, init); } });
     await run.startSession();
     expect(await run.tool('Bash')).toEqual(RAN);
     await run.endSession();
-    expect(run.logs.filter((line) => line.includes('plugin log '))).toHaveLength(1);
-    expect(run.logs.find((line) => line.includes('plugin log '))).toContain(`${dir}/tool-visibility-controller`);
-    expect(run.logs.find((line) => line.includes('plugin log '))).toContain('cannot start');
+    expect(run.logs.filter((line) => line.includes('plugin log '))).toEqual([]);
+    await run.caught('tool.call', {}, async () => RAN);
+    await run.endSession();
+    const third = (held: number) => `tool-visibility-controller: plugin log ${dir}/tool-visibility-controller failed 3 times in a row: $.process.run failed: cannot start; ${held} rows are kept for the next write`;
+    expect(run.logs.filter((line) => line.includes('plugin log '))).toEqual([third(2)]);
     failed = false;
     await run.caught('tool.call', {}, async () => RAN);
     await run.endSession();
     failed = true;
-    await run.caught('agent.spawn', {}, async () => RAN);
-    await run.endSession();
-    expect(run.logs.filter((line) => line.includes('plugin log '))).toHaveLength(2);
+    for (let i = 0; i < 2; i++) {
+      await run.caught('agent.spawn', {}, async () => RAN);
+      await run.endSession();
+    }
+    expect(run.logs.filter((line) => line.includes('plugin log '))).toEqual([third(2), third(2)]);
   });
 
   it.each([
@@ -994,9 +1022,12 @@ suite('plugin log adapter', () => {
     ['no log directory', { env: {} }],
   ] as const)('never shows a warning or info row on screen, with %s', async (_, options) => {
     const run = engine(SCOPED, options as Options);
-    await run.startSession();
-    expect((await run.spawn('scope-child')).deny).toBeDefined();
-    await run.endSession();
+    // Two sessions: the failing writer says so once, at its third failure in a row.
+    for (let i = 0; i < 2; i++) {
+      await run.startSession();
+      expect((await run.spawn('scope-child')).deny).toBeDefined();
+      await run.endSession();
+    }
     expect(run.logs.some((line) => /is not available/.test(line))).toBe(false);
     expect(run.logs.filter((line) => line.includes('plugin log '))).toHaveLength(1);
   });
@@ -1268,6 +1299,61 @@ suite('reload', () => {
     await caller.tool(TOOL);
     await other.tick();
     expect(other.commands()).toEqual([RELOAD, RELOAD]);
+  });
+
+  it.each([
+    'tool-visibility-controller: $.tool.register is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it and carry on',
+    'tool-visibility-controller: $.tool.register: this session has no built-in tools (--tools "")',
+  ])('records a host mode that takes no tools as one debug row per process, off screen: %s', async (refusal) => {
+    const dir = await logTemp();
+    const run = engine({}, { failRegister: refusal, env: { HOME: dir, PLUGIN_LOG_DIR: dir }, runProcess: realProcess });
+    expect(await run.startSession()).toEqual({});
+    expect(await run.startSession()).toEqual({});
+    await run.endSession();
+    const logs = join(dir, 'tool-visibility-controller');
+    expect((await logRows(logs, 'debug')).filter((row) => row.event === 'reload-tool-unregistered').map((row) => [row.level, row.msg])).toEqual([
+      ['debug', `tool-visibility-controller: the reload_plugins tool is not registered: ${refusal}; this host mode takes no tools`],
+    ]);
+    expect(await logRows(logs, 'errors')).toEqual([]);
+    expect(run.logs).toEqual([]);
+  });
+
+  it('keeps a reload a stopped session refuses due until it runs, one debug row per streak, off screen; a real failure after it still shows', async () => {
+    const dir = await logTemp();
+    const files: Record<string, string> = {};
+    const caller = engine(files);
+    const stopped = 'tool-visibility-controller: $.command.run: the session was stopped and nobody has sent input since';
+    const options: Options = { failCommand: stopped, env: { HOME, PLUGIN_LOG_DIR: dir }, runProcess: realProcess };
+    const other = engine(files, options);
+    await caller.startSession();
+    await other.startSession();
+    vi.setSystemTime(T0 + 1000);
+    await caller.tool(TOOL);
+    await other.tick();
+    await other.tick();
+    expect(other.commands()).toEqual([RELOAD, RELOAD]);
+    options.failCommand = undefined;
+    await other.tick();
+    await other.tick();
+    expect(other.commands()).toEqual([RELOAD, RELOAD, RELOAD]);
+    vi.setSystemTime(T0 + 2000);
+    await caller.tool(TOOL);
+    options.failCommand = stopped;
+    await other.tick();
+    options.failCommand = true;
+    await other.tick();
+    await other.endSession();
+    expect(other.commands()).toEqual([RELOAD, RELOAD, RELOAD, RELOAD, RELOAD]);
+    const logs = join(dir, 'tool-visibility-controller');
+    expect((await logRows(logs, 'debug')).filter((row) => row.event === 'reload-failed').map((row) => [row.level, row.msg])).toEqual([
+      ['debug', `tool-visibility-controller: the reload watch failed: ${stopped}; this chat keeps the plugins it has loaded`],
+      ['debug', `tool-visibility-controller: the reload watch failed: ${stopped}; this chat keeps the plugins it has loaded`],
+    ]);
+    expect((await logRows(logs, 'info')).filter((row) => row.event === 'plugins-reloaded').map((row) => row.msg)).toEqual(["tool-visibility-controller: reloaded this chat's plugins on the reload signal: Reloaded: 3 plugins"]);
+    expect((await logRows(logs, 'errors')).map((row) => [row.event, row.msg])).toEqual([
+      ['reload-failed', 'tool-visibility-controller: the reload watch failed: command.run: unknown command; this chat keeps the plugins it has loaded'],
+    ]);
+    expect(other.logs).toEqual(['tool-visibility-controller: the reload watch failed: command.run: unknown command; this chat keeps the plugins it has loaded']);
   });
 
   it('starts the session and lets the call through when the tool cannot be registered', async () => {

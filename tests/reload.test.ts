@@ -81,4 +81,19 @@ suite('reload watch', () => {
     watch.askSelf();
     expect([watch.take(2000), watch.take(2000)]).toEqual(['signal', undefined]);
   });
+
+  it('takes a reload given back again at the next look, unless a reload was counted meanwhile', () => {
+    const watch = new ReloadWatch(1000);
+    expect(watch.take(2000)).toBe('signal');
+    watch.giveBack();
+    expect([watch.take(2000), watch.take(2000)]).toEqual(['signal', undefined]);
+    watch.askSelf();
+    expect(watch.take(undefined)).toBe('self');
+    watch.giveBack();
+    expect([watch.take(undefined), watch.take(undefined)]).toEqual(['self', undefined]);
+    expect(watch.take(3000)).toBe('signal');
+    watch.loaded(3500);
+    watch.giveBack();
+    expect(watch.take(3000)).toBe(undefined);
+  });
 });

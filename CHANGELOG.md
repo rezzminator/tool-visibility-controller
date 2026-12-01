@@ -2,6 +2,19 @@
 
 Every release of tool-visibility-controller. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `tool-visibility-controller--v<version>`, with a GitHub release carrying the section below.
 
+## [Unreleased]
+
+### Added
+
+- **`libexec/doctor`.** A read-only check of the plugin's log folder, one `ok`, `WARN` or `FAIL` line each: the folder, every error and warning event since `--since` (default the last 24 hours) with its fix, a stale writer lock in either format, the level file sizes against the 20 MiB cap, and the reload signal folder with any draft a failed move left.
+
+### Fixed
+
+- **Plugin log writes survive a slow host.** The writer takes a file lock (`{pid} {epoch} {batch}`, marked `done` after its append), breaks a lock of a dead pid or one held over 30 seconds, and runs from `/`, so a removed session directory never fails it. A write the timeout cut short after its rows landed is not written again, a timeout never shows on screen, and the failing notice shows once three writes in a row have failed.
+- **A definition file removed between its listing and its read** (a deleted worktree's) is a debug row, once per path and session, never an error on screen. A file that exists but cannot be read is still an `agent-def-unreadable` error, its message naming the fix.
+- **A host mode that takes no tools** (no session bound in the process, or `--tools ""`) is one `reload-tool-unregistered` debug row per process, and a reload refused because the session was stopped is a `reload-failed` debug row, the reload kept due until the chat has input again; neither is an error.
+- **Another plugin's runaway is named, not reported as this plugin's failure.** When Claude Code ends the shared hooks worker because a plugin ignored its abort signal, the hook that did not finish is a `hook-worker-runaway` warning naming that plugin and the fix, once per plugin and session, instead of a `hook-threw` error on screen at every hook; the call still goes through.
+
 ## [0.6.0] — 2026-12-01
 
 ### Added
