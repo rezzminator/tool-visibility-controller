@@ -7,7 +7,7 @@
 **Claude Code plugin for per-agent tool visibility — hide and refuse subagents, skills, MCP and built-in tools per loop**
 
 [![CI](https://github.com/rezzminator/tool-visibility-controller/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/rezzminator/tool-visibility-controller/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.7.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.1-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://code.claude.com/docs/en/plugins)
 [![Built with Professor](https://img.shields.io/badge/built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
@@ -236,7 +236,7 @@ session start never waits for it. The ping carries exactly: a random id (a UUIDv
 empty plugin list, and the event: `install` until a ping is stored, `daily` after that. The day of the last stored
 ping is kept beside the id in `install-ping-day`; both files are private (0600, in a 0700 directory). The counter
 stores one row per day and id, with the country Cloudflare places the request in (a two-letter code); it never stores your IP address, user name or request headers, and the ping carries
-no prompt, path, setting or session data. The start that creates the id says once on screen that the count is on.
+no prompt, path, setting or session data.
 
 Set `TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) to turn it off: nothing
 is sent and no file is created. Nothing is sent under CI (`CI` set to anything but `0` or `false`, or
