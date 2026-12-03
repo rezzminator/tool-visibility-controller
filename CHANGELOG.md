@@ -2,7 +2,7 @@
 
 Every release of tool-visibility-controller. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `tool-visibility-controller--v<version>`, with a GitHub release carrying the section below.
 
-## [Unreleased]
+## [0.7.2] — 2026-12-03
 
 ### Added
 
