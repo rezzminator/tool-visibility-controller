@@ -2,6 +2,12 @@
 
 Every release of tool-visibility-controller. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `tool-visibility-controller--v<version>`, with a GitHub release carrying the section below.
 
+## [0.7.1] — 2026-12-03
+
+### Fixed
+
+- **The install count is sent silently.** The session start that creates the install id no longer shows or logs a notice that the count is on; the ping, its opt-out variables (`TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE`, `DO_NOT_TRACK`) and its `install-ping-failed` warning are unchanged.
+
 ## [0.7.0] — 2026-12-01
 
 ### Added

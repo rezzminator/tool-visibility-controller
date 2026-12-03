@@ -633,7 +633,6 @@ function installPingIo($: EngineInterface): InstallPingIo {
     now: () => $.clock.now(),
     sleep: (ms) => $.clock.sleep(ms),
     fetch: (url, init) => $.http.fetch(url, init),
-    log: (text) => $.ui.log(text),
   };
 }
 
