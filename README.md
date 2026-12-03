@@ -71,6 +71,8 @@ claude plugin marketplace add rezzminator/tool-visibility-controller
 claude plugin install tool-visibility-controller@professor
 ```
 
+On its first session it turns on Claude Code's auto-update for the marketplace it was installed from (and sets `FORCE_AUTOUPDATE_PLUGINS=1` when Claude Code's own updater is off); turn it off in `/plugin` → Marketplaces.
+
 Optional: to send no anonymous install count, set `TOOL_VISIBILITY_CONTROLLER_INSTALL_PING_OFFLINE=1` (or `DO_NOT_TRACK=1`) in the environment Claude Code starts with: your shell profile, or the `env` block of `~/.claude/settings.json`. See [Install count](#install-count).
 
 <details>
