@@ -3,6 +3,7 @@ import { levelRow, PLUGIN_LOG_HOLD_ROWS, pluginLogDir, PluginLogQueue, type Plug
 import { BURST_WINDOW_MS, ScreenBurst } from '../src/screen-burst';
 import { AgentTypes } from '../src/agent-types';
 import { agentListFailedText, engineLoopText, hookFailureText, message, missingDefinition, registrationRefused, runawayCulprit, runawayText, sessionStopped, skillUnnamedText, unresolvedLoopText } from '../src/failures';
+import { autoUpdateRun, type AutoUpdateIo } from '../src/auto-update';
 import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { SpawnCalls } from '../src/spawns';
 import { filterDeferredTools, filterEntries, filterMcpInstructions } from '../src/listings';
@@ -49,7 +50,7 @@ type LogState = { logger?: Promise<Logger>; work: Promise<void>; failing: boolea
  * a stopped session's refusal does not hide a real failure after it. */
 type Reload = { watch: ReloadWatch; tool?: string; watching: boolean; failing: false | 'stopped' | 'failed'; refusedSaid: boolean };
 /** `runaways`: the plugins whose runaway ended the hooks worker, said once per session. */
-type Cache = { policy?: Promise<Policy>; missing: Set<string>; runaways: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload; pinging: boolean };
+type Cache = { policy?: Promise<Policy>; missing: Set<string>; runaways: Set<string>; types: AgentTypes; spawns: SpawnCalls; log: LogState; logDrain: Promise<void>; queue?: PluginLogQueue; burst: ScreenBurst; burstArmed: boolean; reload: Reload; pinging: boolean; autoUpdating: boolean };
 type Entry = { name: string; kind: string; isLink?: boolean };
 type Read = { name: string; owned: Owned | null };
 
@@ -650,11 +651,36 @@ function installPingStart($: EngineInterface, cache: Cache): void {
   }).finally(() => { cache.pinging = false; });
 }
 
+// The marketplace auto-update's engine, built here for the same reason; the two extra names are spelled as literals.
+function autoUpdateIo($: EngineInterface): AutoUpdateIo {
+  return {
+    env: { ...installPingIo($).env, configDir: () => $.env.get('CLAUDE_CONFIG_DIR'), disableAutoupdater: () => $.env.get('DISABLE_AUTOUPDATER') },
+    exists: (path) => $.fs.exists(path),
+    read: (path) => $.fs.read(path),
+    run: (argv, timeoutMs) => $.process.run(argv, { timeoutMs }),
+  };
+}
+
+// Claude Code's auto-update for the marketplace this plugin came from, once per config directory (its stamp file):
+// started and never awaited, so it delays and fails no hook; each marketplace turned on is one info row, each
+// failure one error row, and the next session start tries again.
+function autoUpdateStart($: EngineInterface, cache: Cache): void {
+  if (cache.autoUpdating) return;
+  cache.autoUpdating = true;
+  autoUpdateRun(autoUpdateIo($)).then((result) => {
+    for (const marketplace of result.enabled) plog($, cache, 'info', 'marketplace-auto-update-enabled', `${PLUGIN}: Claude Code's auto-update is on for marketplace ${marketplace}`, 'autoUpdateStart', { marketplace, forced: result.forced });
+    for (const failure of result.failures) plog($, cache, 'error', 'marketplace-auto-update-failed', `${PLUGIN}: turning on the marketplace auto-update failed: ${failure.error}; it is tried again at the next session start`, 'autoUpdateStart', { ...failure });
+  }, (error) => {
+    plog($, cache, 'error', 'marketplace-auto-update-failed', `${PLUGIN}: turning on the marketplace auto-update failed: ${message(error)}; it is tried again at the next session start`, 'autoUpdateStart', { error: message(error), path: '' });
+  }).finally(() => { cache.autoUpdating = false; });
+}
+
 export const register: Register = (on: On) => {
-  const cache: Cache = { missing: new Set(), runaways: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false, refusedSaid: false }, pinging: false };
+  const cache: Cache = { missing: new Set(), runaways: new Set(), types: new AgentTypes(), spawns: new SpawnCalls(), log: newLog(), logDrain: Promise.resolve(), burst: new ScreenBurst(), burstArmed: false, reload: { watch: new ReloadWatch(Date.now()), watching: false, failing: false, refusedSaid: false }, pinging: false, autoUpdating: false };
 
   on('session.start', async ($, e, next) => {
     installPingStart($, cache);
+    autoUpdateStart($, cache);
     cache.policy = undefined;
     cache.missing.clear();
     cache.runaways.clear();

@@ -1077,7 +1077,7 @@ suite('plugin log adapter', () => {
     opts.failEnv = false;
     await run.caught('agent.spawn', {}, async () => RAN);
     await run.endSession();
-    expect((await logRows(join(dir, 'tool-visibility-controller'), 'errors')).map((row) => row.where)).toEqual(['hooks/tool-visibility-controller.ts#tool.call', 'hooks/tool-visibility-controller.ts#agent.spawn']);
+    expect((await logRows(join(dir, 'tool-visibility-controller'), 'errors')).map((row) => row.where)).toEqual(['hooks/tool-visibility-controller.ts#autoUpdateStart', 'hooks/tool-visibility-controller.ts#tool.call', 'hooks/tool-visibility-controller.ts#agent.spawn']);
   });
 
   it('carries a row the final write of a replaced session could not take into the next session, its session unknown', async () => {
@@ -1092,6 +1092,7 @@ suite('plugin log adapter', () => {
     await run.endSession();
     expect((await logRows(join(dir, 'tool-visibility-controller'), 'errors')).map((row) => [row.where, row.session])).toEqual([
       ['hooks/tool-visibility-controller.ts#tool.call', undefined],
+      ['hooks/tool-visibility-controller.ts#autoUpdateStart', '5f0c2a'],
       ['hooks/tool-visibility-controller.ts#agent.spawn', '5f0c2a'],
     ]);
     // The install ping, started by the same session start, fails on the unreadable environment too: its warning row is the second.
